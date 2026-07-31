@@ -32,11 +32,6 @@ export const Selectors = {
   // Expected href patterns: /videos/77216553 or /images/77216553
   DETAIL_LINK: 'a[href*="/videos/"], a[href*="/images/"], a[href*="/posts/"]',
 
-  // The media's own wrapping anchor — /images/ or /videos/ only (never /posts/).
-  // A card element is often nested *inside* this anchor (or is a descendant of
-  // it), so we resolve the id via closest() as well as querySelector().
-  MEDIA_LINK: 'a[href*="/images/"], a[href*="/videos/"]',
-
   // The <video> or <img> element inside the card
   MEDIA_ELEMENT: "video, img",
 };
