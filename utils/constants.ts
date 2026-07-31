@@ -65,3 +65,10 @@ export const SCROLL_WAIT_MS = 3000;
 
 // postMessage type sent by the injected main-world script to the content script
 export const MSG_INFINITE_ITEMS = "__civitai_dl_items__";
+
+// Creator resolution over postMessage. The content script (isolated world)
+// asks the injected main-world script to run image.get, because CivitAI rejects
+// the request (401) when it comes from the extension/isolated context — only a
+// page-context fetch carries the right Origin/Referer/cookies.
+export const MSG_RESOLVE_CREATOR_REQ = "__civitai_dl_resolve_req__";
+export const MSG_RESOLVE_CREATOR_RES = "__civitai_dl_resolve_res__";

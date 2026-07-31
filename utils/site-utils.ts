@@ -7,11 +7,12 @@ import {
   CIVITAI_B2_URL_REGEX,
   USER_LINK,
   USER_HREF_NAME_REGEX,
+  MSG_RESOLVE_CREATOR_REQ,
+  MSG_RESOLVE_CREATOR_RES,
 } from "./constants";
 import { logger } from "./logger";
 import type { MediaContentType } from "@/types";
 import { creatorCache } from "./creator-cache";
-import { sendMessage } from "webext-bridge/content-script";
 
 /**
  * Find all card containers on the page by locating CivitAI media elements
@@ -274,12 +275,41 @@ export function getCreatorFromDom(card: Element): string | null {
   return null;
 }
 
-/** Parse a creator username out of an image.get response body. */
-function usernameFromImageGet(data: unknown): string | null {
-  // tRPC/superjson shape: { result: { data: { json: { user: { username } } } } }
-  const d = (data as any)?.result?.data?.json;
-  const username = d?.user?.username ?? d?.user?.name ?? d?.username;
-  return username ? String(username) : null;
+/**
+ * Ask the injected main-world script to resolve the creator via a page-context
+ * image.get. Required because CivitAI returns 401 for the same request made
+ * from the extension/isolated context — only the page's own fetch works.
+ *
+ * Resolves to the username, or null on timeout / failure.
+ */
+function resolveCreatorViaPage(mediaId: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reqId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    let settled = false;
+
+    const finish = (username: string | null) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("message", onMessage);
+      resolve(username);
+    };
+
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data;
+      if (
+        e.source === window &&
+        d?.type === MSG_RESOLVE_CREATOR_RES &&
+        d.reqId === reqId
+      ) {
+        finish(typeof d.username === "string" ? d.username : null);
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    window.postMessage({ type: MSG_RESOLVE_CREATOR_REQ, reqId, mediaId }, "*");
+    // Injected script may not be ready yet, or the fetch may hang — bail out.
+    setTimeout(() => finish(null), 8000);
+  });
 }
 
 /**
@@ -288,11 +318,10 @@ function usernameFromImageGet(data: unknown): string | null {
  * Resolution order (cheapest / most reliable first):
  *   1. In-memory cache (populated from image.getInfinite feed responses)
  *   2. The card's own `/user/{username}` overlay link (zero-cost DOM read)
- *   3. image.get **via the background worker** — carries the extension's host
- *      permissions + credentials. This is the reliable path: a plain fetch from
- *      the content script was returning no usable creator on civitai.red, so
- *      the filename fell back to "unknown".
- *   4. Direct content-script fetch — last-resort fallback if messaging fails.
+ *   3. image.get **from the page context** (via the injected main-world
+ *      script). CivitAI 401s the request from any other context, so this is the
+ *      path that actually returns the creator — extension/background fetches
+ *      came back 401 and produced "unknown".
  *
  * `mediaId` MUST be an /images/ or /videos/ id (see getMediaIdFromCard) — a
  * post id here 404s and yields "unknown".
@@ -311,43 +340,12 @@ export async function resolveCreator(
     return fromDom;
   }
 
-  // Primary: resolve in the background service worker.
-  try {
-    const res = await sendMessage(
-      "RESOLVE_CREATOR",
-      { mediaId, origin: location.origin },
-      "background",
-    );
-    if (res?.username) {
-      creatorCache.set(mediaId, res.username);
-      return res.username;
-    }
-  } catch (err) {
-    logger.warn("resolveCreator: background lookup failed, trying direct", err);
+  const username = await resolveCreatorViaPage(mediaId);
+  if (username) {
+    creatorCache.set(mediaId, username);
+    return username;
   }
 
-  // Fallback: direct fetch from the content script.
-  try {
-    const input = encodeURIComponent(
-      JSON.stringify({ json: { id: parseInt(mediaId, 10) } }),
-    );
-    const res = await fetch(`/api/trpc/image.get?input=${input}`, {
-      credentials: "include",
-    });
-    if (res.ok) {
-      const username = usernameFromImageGet(await res.json());
-      if (username) {
-        creatorCache.set(mediaId, username);
-        return username;
-      }
-    } else {
-      logger.warn(
-        `resolveCreator: direct image.get for ${mediaId} → ${res.status}`,
-      );
-    }
-  } catch {
-    // Network error or API shape change — fall through to "unknown"
-  }
-
+  logger.warn(`resolveCreator: could not resolve creator for ${mediaId}`);
   return "unknown";
 }

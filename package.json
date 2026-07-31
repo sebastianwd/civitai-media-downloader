@@ -2,7 +2,7 @@
   "name": "civitai-media-downloader",
   "description": "Bulk-download images and videos from CivitAI",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "type": "module",
   "scripts": {
     "dev": "wxt",
