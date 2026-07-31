@@ -38,5 +38,16 @@ declare module "webext-bridge" {
       { items: InfiniteItem[] },
       { success: boolean }
     >;
+
+    /**
+     * Content script → background: resolve a creator username via image.get.
+     * Runs in the background service worker so the request carries host
+     * permissions + credentials and isn't subject to content-script fetch
+     * limitations (this is why per-card lookups were coming back "unknown").
+     */
+    RESOLVE_CREATOR: ProtocolWithReturn<
+      { mediaId: string; origin: string },
+      { username: string | null }
+    >;
   }
 }

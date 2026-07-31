@@ -61,6 +61,52 @@ export default defineBackground(() => {
     }
   });
 
+  // ── Creator resolution ────────────────────────────────────────────────────
+  // Runs here (not the content script) so the image.get request carries the
+  // extension's host permissions + credentials. Content-script fetches on
+  // civitai.red were coming back without a usable creator, which is why the
+  // filename fell back to "unknown".
+  onMessage("RESOLVE_CREATOR", async ({ data }) => {
+    const { mediaId, origin } = data as unknown as {
+      mediaId: string;
+      origin: string;
+    };
+
+    const numericId = parseInt(mediaId, 10);
+    if (!Number.isFinite(numericId)) return { username: null };
+
+    // Only allow the known CivitAI origins — never fetch an arbitrary origin.
+    let base: string;
+    try {
+      const host = new URL(origin).hostname;
+      if (!/(^|\.)civitai\.(com|red)$/.test(host)) return { username: null };
+      base = new URL(origin).origin;
+    } catch {
+      return { username: null };
+    }
+
+    try {
+      const input = encodeURIComponent(
+        JSON.stringify({ json: { id: numericId } }),
+      );
+      const res = await fetch(`${base}/api/trpc/image.get?input=${input}`, {
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+      });
+      if (!res.ok) {
+        logger.warn(`RESOLVE_CREATOR: image.get ${numericId} → ${res.status}`);
+        return { username: null };
+      }
+      const json = await res.json();
+      const d = json?.result?.data?.json;
+      const username = d?.user?.username ?? d?.user?.name ?? d?.username ?? null;
+      return { username: username ? String(username) : null };
+    } catch (err) {
+      logger.warn("RESOLVE_CREATOR: fetch failed", err);
+      return { username: null };
+    }
+  });
+
   // filterResponseData is Firefox-only; skip entirely in Chrome MV3
   if (typeof browser.webRequest?.filterResponseData === "function") {
     browser.webRequest.onBeforeRequest.addListener(

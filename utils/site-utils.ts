@@ -11,6 +11,7 @@ import {
 import { logger } from "./logger";
 import type { MediaContentType } from "@/types";
 import { creatorCache } from "./creator-cache";
+import { sendMessage } from "webext-bridge/content-script";
 
 /**
  * Find all card containers on the page by locating CivitAI media elements
@@ -273,18 +274,28 @@ export function getCreatorFromDom(card: Element): string | null {
   return null;
 }
 
+/** Parse a creator username out of an image.get response body. */
+function usernameFromImageGet(data: unknown): string | null {
+  // tRPC/superjson shape: { result: { data: { json: { user: { username } } } } }
+  const d = (data as any)?.result?.data?.json;
+  const username = d?.user?.username ?? d?.user?.name ?? d?.username;
+  return username ? String(username) : null;
+}
+
 /**
  * Resolve the creator username for a card.
  *
  * Resolution order (cheapest / most reliable first):
  *   1. In-memory cache (populated from image.getInfinite feed responses)
  *   2. The card's own `/user/{username}` overlay link (zero-cost DOM read)
- *   3. tRPC image.get with the numeric media ID
+ *   3. image.get **via the background worker** — carries the extension's host
+ *      permissions + credentials. This is the reliable path: a plain fetch from
+ *      the content script was returning no usable creator on civitai.red, so
+ *      the filename fell back to "unknown".
+ *   4. Direct content-script fetch — last-resort fallback if messaging fails.
  *
  * `mediaId` MUST be an /images/ or /videos/ id (see getMediaIdFromCard) — a
  * post id here 404s and yields "unknown".
- *
- * Only call from content-script context (same-origin fetch, no CORS issues).
  */
 export async function resolveCreator(
   card: Element,
@@ -293,35 +304,50 @@ export async function resolveCreator(
   const cached = creatorCache.get(mediaId);
   if (cached) return cached;
 
-  // Zero-cost: the creator is usually linked right on the card.
+  // Zero-cost: the creator is sometimes linked right on the card.
   const fromDom = getCreatorFromDom(card);
   if (fromDom) {
     creatorCache.set(mediaId, fromDom);
     return fromDom;
   }
 
+  // Primary: resolve in the background service worker.
+  try {
+    const res = await sendMessage(
+      "RESOLVE_CREATOR",
+      { mediaId, origin: location.origin },
+      "background",
+    );
+    if (res?.username) {
+      creatorCache.set(mediaId, res.username);
+      return res.username;
+    }
+  } catch (err) {
+    logger.warn("resolveCreator: background lookup failed, trying direct", err);
+  }
+
+  // Fallback: direct fetch from the content script.
   try {
     const input = encodeURIComponent(
       JSON.stringify({ json: { id: parseInt(mediaId, 10) } }),
     );
-    const res = await fetch(`/api/trpc/image.get?input=${input}`);
-    if (!res.ok) {
+    const res = await fetch(`/api/trpc/image.get?input=${input}`, {
+      credentials: "include",
+    });
+    if (res.ok) {
+      const username = usernameFromImageGet(await res.json());
+      if (username) {
+        creatorCache.set(mediaId, username);
+        return username;
+      }
+    } else {
       logger.warn(
-        `image.get failed for media ${mediaId} (status ${res.status}) — creator unknown`,
+        `resolveCreator: direct image.get for ${mediaId} → ${res.status}`,
       );
-      return "unknown";
-    }
-    const data = await res.json();
-    // tRPC/superjson shape: { result: { data: { json: { user: { username } } } } }
-    const imageData = data?.result?.data?.json;
-    const username =
-      imageData?.user?.username ?? imageData?.user?.name ?? imageData?.username;
-    if (username) {
-      creatorCache.set(mediaId, String(username));
-      return String(username);
     }
   } catch {
-    // Network error or API shape change — swallow and fall through
+    // Network error or API shape change — fall through to "unknown"
   }
+
   return "unknown";
 }
