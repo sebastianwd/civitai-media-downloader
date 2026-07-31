@@ -80,31 +80,38 @@ export function findAllCards(): Element[] {
 /**
  * Extract the numeric media ID from a card element.
  * Tries (in order):
- *  1. Detail page link href  — href="/videos/77216553" or "/images/..."
- *  2. Card's own href
+ *  1. Nearest /images/ or /videos/ anchor — the card itself OR an ancestor
+ *  2. A /images/ or /videos/ link nested inside the card
  *  3. <source src> filename  — .../131300973.mp4
  *  4. <img src> filename
  *
  * IMPORTANT: only /images/ and /videos/ ids count — never /posts/. A card
  * (especially a logged-in video card with a creator/post overlay) can contain
- * a `/posts/{id}` link that appears *before* the media link in the DOM. A post
- * id is not a valid `image.get` id, so using it makes creator resolution 404
- * and fall back to "unknown". We scan *all* detail links and take the first
- * genuine media id, skipping post links entirely.
+ * a `/posts/{id}` link. A post id is not a valid `image.get` id, so using it
+ * makes creator resolution 404 and fall back to "unknown".
+ *
+ * The card element is frequently a wrapper *inside* the media anchor (this is
+ * the shape logged-in collection/feed cards take), so the anchor is an
+ * ANCESTOR, not the card itself nor a descendant. We must check closest() too —
+ * otherwise on civitai.red (whose video filenames are non-numeric, so the CDN
+ * fallback below can't rescue us) the id comes back null and the caller falls
+ * back to a timestamp, producing "unknown".
  */
 export function getMediaIdFromCard(card: Element): string | null {
-  // 1. Detail links — scan every match, accept only /images/ or /videos/ ids
+  // 1. Nearest media anchor (self or ancestor) — most reliably THIS card's media
+  const anchor = card.closest(Selectors.MEDIA_LINK);
+  if (anchor) {
+    const m = (anchor.getAttribute("href") ?? "").match(MEDIA_HREF_ID_REGEX);
+    if (m) return m[2];
+  }
+
+  // 2. Media link nested inside the card — scan all, skip /posts/ links
   const links = card.querySelectorAll(Selectors.DETAIL_LINK);
   for (const link of Array.from(links)) {
     const href = link.getAttribute("href") ?? "";
     const m = href.match(MEDIA_HREF_ID_REGEX);
     if (m) return m[2];
   }
-
-  // 2. Card itself is an <a>
-  const selfHref = card.getAttribute("href") ?? "";
-  const selfMatch = selfHref.match(MEDIA_HREF_ID_REGEX);
-  if (selfMatch) return selfMatch[2];
 
   // 3. <source src> filename (confirmed from live DOM)
   const sources = card.querySelectorAll(Selectors.VIDEO_SOURCE);
