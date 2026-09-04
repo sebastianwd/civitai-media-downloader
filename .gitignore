@@ -25,4 +25,4 @@ chrome-headless-shell
 *.njsproj
 *.sln
 *.sw?
-.claude
+.claude/*.local.json
